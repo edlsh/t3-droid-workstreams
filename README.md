@@ -1,4 +1,5 @@
 <div align="center">
+  <img src="docs/assets/logo.png" alt="t3-droid-workstreams logo" width="144" height="144">
   <h1>t3-droid-workstreams</h1>
   <p><strong>Factory Droid Workstreams inside T3 Code.</strong><br>Run an orchestrator thread with live subagent timelines, Plan mode, approvals, tasks, and MCP tools over ACP v2.</p>
   <p>
@@ -19,21 +20,17 @@
   </p>
 </div>
 
-> **Unofficial project.** `t3-droid-workstreams` is an independent, unofficial community bridge. It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc. (makers of T3 Code) or Factory.
+> **Unofficial.** `t3-droid-workstreams` is an independent, unofficial community bridge. It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc. (makers of T3 Code) or Factory.
+
+<p align="center">
+  <img src="docs/assets/banner.png" alt="t3-droid-workstreams hero banner" width="100%">
+</p>
 
 Runs Factory [Workstreams](https://docs.factory.com/workstreams/overview) as a local [ACP v2](https://github.com/pingdotgg/t3code/blob/main/docs/user/providers-acp.md) provider in [T3 Code](https://t3.codes). A T3 thread becomes your workstream orchestrator, and every agent it spawns shows up as a subagent with its own live timeline.
 
-```text
-┌───────────┐  ACP v2 (stdio)  ┌──────────────────────┐  WebSocket  ┌──────────────┐
-│  T3 Code  │ ◄──────────────► │ t3-droid-workstreams │ ◄─────────► │ droid daemon │
-│  (thread) │                  │    (local bridge)    │  127.0.0.1  │ (persistent) │
-└───────────┘                  └──────────────────────┘             └──────┬───────┘
-                                                                           │
-                            ┌──────────────────────────────┬───────────────┘
-                            ▼                              ▼
-                      Orchestrator                 Subagents (1..N)
-                 (T3 tools + your MCPs)         (own timelines + MCPs)
-```
+![t3-droid-workstreams architecture diagram](docs/assets/architecture.svg)
+
+*Local bridge flow: T3 Code talks to `t3-droid-workstreams` over ACP v2 stdio, which connects over loopback WebSocket to the persistent `droid daemon` running the orchestrator, parallel worker agents, and Shared File Space.*
 
 ## What you get
 
@@ -43,6 +40,10 @@ Runs Factory [Workstreams](https://docs.factory.com/workstreams/overview) as a l
 - **Native T3 integration.** Sync workstream tasks, approval cards, `AskUser` question forms, Shared File Space links, Droid `$` skills, your MCP servers, and T3's own tools (`html_preview`/`html_render`, pull requests, browser, devices, and secrets).
 - **Opt-in local customization.** Hide or reorder models with `models.json` and append personal orchestrator instructions with `prompt.md`, keeping local preferences outside the repo.
 - **Companion status snapshots.** Writes atomic `0600` JSON snapshots for companion clients such as [`edlsh/captains`](https://github.com/edlsh/captains) that display richer agent and document state.
+
+![Droid Workstream inside T3 Code](docs/assets/workstream-ui.png)
+
+*Illustrative preview of a Droid Workstream in T3 Code showing model/autonomy/Plan pickers, parallel subagent timelines, an inline `AskUser` card, Shared File Space links, and synced Workstream Tasks.*
 
 ## Install
 
@@ -109,7 +110,12 @@ Run `--doctor` in a terminal to verify Node, `droid`, the daemon, your API key, 
 FACTORY_API_KEY=<YOUR_FACTORY_API_KEY> t3-droid-workstreams --doctor
 ```
 
-`--doctor` cannot read environment variables saved inside T3 Code, so export `FACTORY_API_KEY` (and any `DROID_WS_*` or `XDG_*` variables you changed) in the same terminal. A healthy setup prints:
+`--doctor` cannot read environment variables saved inside T3 Code, so export `FACTORY_API_KEY` (and any `DROID_WS_*` or `XDG_*` variables you changed) in the same terminal.
+
+![t3-droid-workstreams --doctor healthy output](docs/assets/doctor-cli.png)
+
+<details>
+<summary><strong>Expected text output (default setup without optional <code>models.json</code> / <code>prompt.md</code>)</strong></summary>
 
 ```text
 ok      Node 24.x.x
@@ -120,6 +126,8 @@ ok      the droid daemon answers on port 37643
 ok      Factory accepts the key
 ok      42 models
 ```
+
+</details>
 
 ## Configuration
 
