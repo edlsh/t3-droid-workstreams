@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import fs, { mkdirSync, renameSync, rmSync, writeFileSync, type FSWatcher } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { join } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { readTasks, TaskFiles, type FoundTasks } from '../src/task-files.ts';
@@ -180,11 +180,38 @@ test('the status file has the tasks in the words of Droid', async () => {
 
 test('a thread keeps one watch, and none once it is closed', async (t) => {
   const open = new Set<FSWatcher>();
+  const topLevel = new Set<FSWatcher>();
+  const recursiveRoots = new Map<string, number>();
+  const releaseRoot = (root: string) => {
+    const left = (recursiveRoots.get(root) ?? 1) - 1;
+    if (left <= 0) recursiveRoots.delete(root);
+    else recursiveRoots.set(root, left);
+  };
   const { watch } = fs;
   t.mock.method(fs, 'watch', (...args: Parameters<typeof watch>) => {
-    const watcher = watch(...args);
+    const [target, maybeOptions] = args as [fs.PathLike, fs.WatchOptions | fs.WatchListener<string> | BufferEncoding | null | undefined];
+    const path = resolve(String(target));
+    const options = typeof maybeOptions === 'object' && maybeOptions !== null ? maybeOptions : undefined;
+    const isRecursive = options?.recursive === true;
+    // On Linux, Node's recursive fs.watch() opens internal non-recursive child watches for each directory.
+    const isInternal =
+      options?.recursive === undefined &&
+      [...recursiveRoots.keys()].some((root) => path === root || path.startsWith(`${root}${sep}`));
+    if (isRecursive) recursiveRoots.set(path, (recursiveRoots.get(path) ?? 0) + 1);
+    let watcher: FSWatcher;
+    try {
+      watcher = watch(...args);
+    } catch (error) {
+      if (isRecursive) releaseRoot(path);
+      throw error;
+    }
     open.add(watcher);
-    return watcher.on('close', () => open.delete(watcher));
+    if (!isInternal) topLevel.add(watcher);
+    return watcher.on('close', () => {
+      open.delete(watcher);
+      topLevel.delete(watcher);
+      if (isRecursive) releaseRoot(path);
+    });
   });
   syncBuiltinESMExports();
   t.after(() => {
@@ -192,10 +219,10 @@ test('a thread keeps one watch, and none once it is closed', async (t) => {
     syncBuiltinESMExports();
   });
   const { h, sessionId, docs } = await working();
-  await until(() => open.size === 1, 'a watch for the folder of tasks to appear');
+  await until(() => topLevel.size === 1, 'a watch for the folder of tasks to appear');
   put(docs, task('TASK-1', 'todo'));
   await shows(h, sessionId, 'TASK-1 Do TASK-1: pending');
-  assert.equal(open.size, 1);
+  assert.equal(topLevel.size, 1);
   await h.bridge.shutdown();
   await until(() => open.size === 0, 'the watch to end');
 });
