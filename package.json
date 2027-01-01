@@ -1,0 +1,41 @@
+{
+  "name": "t3-droid-workstreams",
+  "version": "0.1.1",
+  "type": "module",
+  "description": "Unofficial ACP v2 bridge that runs Factory Droid Workstreams as a T3 Code provider",
+  "license": "MIT",
+  "author": "Enzo Lucchesi",
+  "homepage": "https://github.com/edlsh/t3-droid-workstreams#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/edlsh/t3-droid-workstreams.git"
+  },
+  "bugs": {
+    "url": "https://github.com/edlsh/t3-droid-workstreams/issues"
+  },
+  "keywords": [
+    "t3-code",
+    "factory",
+    "droid",
+    "workstreams",
+    "acp",
+    "agent-client-protocol"
+  ],
+  "bin": { "t3-droid-workstreams": "./bin/t3-droid-workstreams.js" },
+  "files": ["bin", "src"],
+  "os": ["darwin", "linux"],
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "node --test --test-timeout=20000 --test-concurrency=3 'test/*.test.ts'",
+    "prepublishOnly": "npm run check && npm test"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "2.16.1",
+    "@factory/droid-sdk": "0.12.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  }
+}

@@ -1,0 +1,163 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Typecheck
+        run: npm run check
+
+      - name: Test
+        run: npm test
+
+      - name: Package tarball smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+
+          expected_version="$(node -p "require('./package.json').version")"
+          tarball="$(npm pack --pack-destination "$tmp" | tail -n 1)"
+          tar_path="$tmp/$tarball"
+
+          listing="$(tar -tvzf "$tar_path")"
+          echo "$listing"
+
+          # Verify packed files do not carry owner-only permissions (0600/0700).
+          if bad_modes="$(echo "$listing" | awk '$1 ~ /^[-d]/ && ($1 ~ /------$/ || $1 !~ /^....r..r../) { print }')" && [[ -n "$bad_modes" ]]; then
+            echo "Found packed entries with restrictive permissions:" >&2
+            echo "$bad_modes" >&2
+            exit 1
+          fi
+
+          # Verify expected package contents and exclusions.
+          grep -q ' package/LICENSE$' <<<"$listing"
+          grep -q ' package/README.md$' <<<"$listing"
+          grep -q ' package/package.json$' <<<"$listing"
+          grep -q ' package/bin/t3-droid-workstreams.js$' <<<"$listing"
+          if grep -Eq ' package/(test|\.github|examples)/' <<<"$listing"; then
+            echo "Unexpected non-package directory included in tarball." >&2
+            exit 1
+          fi
+
+          mkdir -p "$tmp/install"
+          cd "$tmp/install"
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund "$tar_path"
+
+          bin_path="$tmp/install/node_modules/t3-droid-workstreams/bin/t3-droid-workstreams.js"
+          version_out="$(node "$bin_path" --version 2>"$tmp/version.err")"
+          test "$version_out" = "$expected_version"
+          test ! -s "$tmp/version.err"
+
+          shim_version="$("$tmp/install/node_modules/.bin/t3-droid-workstreams" --version 2>"$tmp/shim.err")"
+          test "$shim_version" = "$expected_version"
+          test ! -s "$tmp/shim.err"
+
+          help_out="$(node "$bin_path" --help 2>"$tmp/help.err")"
+          test ! -s "$tmp/help.err"
+          grep -q -- '--doctor' <<<"$help_out"
+          grep -q 'FACTORY_API_KEY' <<<"$help_out"
+
+          init_out="$(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":2,"info":{"name":"ci-smoke","version":"0"},"capabilities":{}}}' | node "$bin_path" 2>"$tmp/init.err")"
+          test ! -s "$tmp/init.err"
+          node -e "const r = JSON.parse(process.argv[1]); const v = process.argv[2]; if (r.id !== 1 || r.result?.protocolVersion !== 2 || r.result?.info?.name !== 't3-droid-workstreams' || r.result?.info?.version !== v) { console.error('Unexpected initialize response:', r); process.exit(1); }" "$init_out" "$expected_version"
+
+      - name: Public-hygiene leak guard
+        run: |
+          node --input-type=module - <<'EOF'
+          import { execFileSync } from 'node:child_process';
+          import { readFileSync } from 'node:fs';
+          import { basename } from 'node:path';
+
+          const tracked = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8' })
+            .split('\0')
+            .filter(Boolean);
+
+          const forbiddenFiles = new Set(['models.json', 'prompt.md', '.env', '.DS_Store']);
+          const allowedHomeUsers = new Set([
+            'user',
+            'you',
+            'me',
+            'example',
+            'your-user',
+            'username',
+            'yourname',
+            'your-name',
+            'your_name',
+            'name',
+            'alice',
+            'bob',
+            'x',
+            'x%20y',
+          ]);
+          const homePath = /(?:\/Users\/|\/home\/)([^/\s"'`<>()$]+)/g;
+          const machineHost = /\b[a-z0-9-]+-mac-studio\b/i;
+          const apiKey = /\bfk-[A-Za-z0-9_-]{8,}\b/;
+          const failures = [];
+
+          for (const file of tracked) {
+            const name = basename(file);
+            if (
+              forbiddenFiles.has(name) ||
+              (name.startsWith('.env.') && name !== '.env.example') ||
+              name.endsWith('.tgz') ||
+              name.includes('.local.')
+            ) {
+              failures.push(`Forbidden tracked file: ${file}`);
+              continue;
+            }
+
+            if (file === '.github/workflows/ci.yml') continue;
+
+            const content = readFileSync(file, 'utf8');
+            const lines = content.split('\n');
+            for (let i = 0; i < lines.length; i++) {
+              const line = lines[i];
+              for (const match of line.matchAll(homePath)) {
+                const user = match[1].toLowerCase();
+                if (!allowedHomeUsers.has(user)) {
+                  failures.push(`Personal home path in ${file}:${i + 1}: ${match[0]}`);
+                }
+              }
+              if (machineHost.test(line)) {
+                failures.push(`Personal machine hostname in ${file}:${i + 1}`);
+              }
+              if (!file.startsWith('test/') && apiKey.test(line)) {
+                failures.push(`Possible Factory API key in ${file}:${i + 1}`);
+              }
+            }
+          }
+
+          if (failures.length > 0) {
+            console.error('Public-hygiene check failed:');
+            for (const item of failures) console.error(`  - ${item}`);
+            process.exit(1);
+          }
+          console.log(`Public-hygiene check passed across ${tracked.length} tracked files.`);
+          EOF
