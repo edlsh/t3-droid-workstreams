@@ -88,6 +88,27 @@ async function withTeam(...titles: string[]) {
   return { ...opened, ids, reached };
 }
 
+test('a stale agent effort blocks /compact and /tell before any paid dispatch', async () => {
+  const { fake, h, sessionId } = await running();
+  fake.opened = [{ id: AGENT, workingState: 'idle' }];
+  fake.spawn(AGENT, 'Writer');
+  await until(() => fake.listeners.has(AGENT), 'the agent');
+  const set = (configId: string, value: string) => h.agent.request('session/set_config_option', { sessionId, configId, type: 'id', value });
+  const { configOptions } = await set('agent_effort', 'max');
+  const shown = (configOptions as any[]).find((o) => o.configId === 'agent_effort')!;
+  assert.match(shown.description ?? '', /Max is not supported by Big/);
+  const prompts = called(fake, `queueMessage ${ORCHESTRATOR}`).length;
+
+  await h.prompt(sessionId, '/compact');
+  await until(() => states(h, sessionId).at(-1) === 'idle:error', 'the refusal');
+  assert.match(h.of(sessionId, 'state_update').at(-1)!.error?.message ?? '', /Agent effort Max is not supported by Big.*message was not sent/);
+  assert.equal(called(fake, `compact ${ORCHESTRATOR}`).length, 0, 'no compaction is dispatched');
+
+  await assert.rejects(h.prompt(sessionId, '/tell 1 do it'), (error: any) => error.code === -32603 && /Agent effort Max is not supported by Big.*message was not sent/.test(error.message));
+  assert.equal(called(fake, `queueMessage ${AGENT}`).length, 0, 'no direct agent message is dispatched');
+  assert.equal(called(fake, `queueMessage ${ORCHESTRATOR}`).length, prompts, 'no prompt is dispatched');
+});
+
 test('a turn the orchestrator begins by itself during a compaction goes on after it', async () => {
   for (const failure of [undefined, new Error('No credits left.')]) {
     const { fake, h, sessionId } = await running();

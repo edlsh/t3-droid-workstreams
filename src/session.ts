@@ -146,6 +146,7 @@ export class WorkstreamSession {
       autonomy: () => settings.inForce,
       whyNot: (agent) => planMode.whyNot(agent.id),
       stopping: (agent) => planMode.stopping(agent.id),
+      checkAgentEffort: () => settings.checkAgentEffort(),
     });
     this.#settings = settings;
     this.#planMode = planMode;
@@ -628,7 +629,7 @@ export class WorkstreamSession {
     this.#orchestrator = orchestrator;
     this.#dialogs.follow(orchestrator);
     this.#listen(orchestrator);
-    this.#settings.follow(orchestrator);
+    this.#settings.follow(orchestrator, true);
     saved.orchestratorId = orchestrator.id;
     this.save();
     this.#thread.status.attach();

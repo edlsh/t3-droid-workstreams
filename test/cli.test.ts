@@ -44,9 +44,10 @@ test('--help and --version print and exit, and an unknown flag is refused', asyn
   const { run } = await setUp(t);
   const help = await run(['--help']);
   assert.equal(help.code, 0);
-  for (const name of ['--doctor', '--debug', '-h, --help', '-v, --version', 'FACTORY_API_KEY', 'DROID_WS_PORT', 'XDG_CONFIG_HOME', 'hidden models', 'prompt.md']) {
+  for (const name of ['--doctor', '--debug', '-h, --help', '-v, --version', 'FACTORY_API_KEY', 'DROID_WS_PORT', 'XDG_CONFIG_HOME', 'hidden models', 'prompt.md', 'Agent effort']) {
     assert.ok(help.output.includes(name), name);
   }
+  assert.match(help.output, /not supported there.*your next message,\s*\/tell and \/compact are blocked until you pick another supported level/);
   assert.ok(!help.output.includes('hidden prefixes'));
   assert.equal((await run(['-h'])).output, help.output);
   assert.match((await run(['--version'])).output, /^\d+\.\d+\.\d+\n$/);

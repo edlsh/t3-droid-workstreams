@@ -38,6 +38,10 @@ Environment variables:
 Optional config in $XDG_CONFIG_HOME/t3-droid-workstreams (default ~/.config/t3-droid-workstreams):
   models.json         Model order and hidden models
   prompt.md           Extra instructions appended to the orchestrator's system prompt
+
+Agent effort in T3's model menu follows the selected agent route. If a saved or
+requested level is not supported there, or Droid refuses it, your next message,
+/tell and /compact are blocked until you pick another supported level.
 `;
 
 const env = process.env;

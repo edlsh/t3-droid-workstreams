@@ -23,7 +23,9 @@ const plain = model('Plain', { supportedReasoningEfforts: ['none'], defaultReaso
 const MODELS = catalog([opus, flash, plain]);
 
 const option = (config: Config, from: Catalog, id: string) =>
-  configOptions(config, from).find((o) => o.configId === id) as unknown as { category: string; currentValue: string; options: { value: string; name: string; description?: string }[] } | undefined;
+  configOptions(config, from).find((o) => o.configId === id) as unknown as
+    | { category: string; description?: string; currentValue: string; options: { value: string; name: string; description?: string }[] }
+    | undefined;
 const values = (config: Config, from: Catalog, id: string) => option(config, from, id)?.options.map((o) => o.value);
 
 test('T3 shows every custom agent model and the newest of each Factory line', () => {
@@ -181,13 +183,125 @@ test('a new model starts on its own default effort, and Droid is told so', () =>
   assert.equal(withOption(high, MODELS, 'model', 'Opus')!.effort, 'max', 'picking the same model again changes nothing');
 });
 
-test('an agent effort is always offered and moves to what the agent model has', () => {
-  const plainOrchestrator = { model: 'Plain', autonomy: 'high' };
-  assert.ok(values(plainOrchestrator, MODELS, 'agent_effort')!.includes('high'), 'T3 has this list before it sends the agent model');
-  const picked = withOption(withOption(plainOrchestrator, MODELS, 'agent_model', 'Flash')!, MODELS, 'agent_effort', 'xhigh')!;
-  assert.equal(picked.agentEffort, 'high');
-  assert.equal(option(picked, MODELS, 'agent_effort')!.options.find((o) => o.value === 'xhigh')!.description, 'Runs as High on Flash');
-  assert.equal(option(withOption(picked, MODELS, 'agent_model', 'Plain')!, MODELS, 'agent_effort'), undefined);
+test('agent effort offers only levels the selected agent route supports', () => {
+  const deepseek = model('DeepSeek', { id: 'deepseek', supportedReasoningEfforts: ['off', 'low', 'high'], defaultReasoningEffort: 'high', behavesLikeModelId: 'Flash' });
+  const from = catalog([opus, flash, plain, deepseek]);
+  const start: Config = { model: 'Opus', agentModel: 'deepseek', autonomy: 'high' };
+  assert.deepEqual(values(start, from, 'agent_effort'), ['default', 'off', 'low', 'high']);
+  assert.equal(option(start, from, 'agent_effort')!.currentValue, 'default');
+
+  const stale = withOption(start, from, 'agent_effort', 'max')!;
+  assert.equal(stale.agentEffort, undefined, 'an unsupported request is not silently normalized');
+  assert.equal(stale.agentEffortPending, 'max');
+  assert.deepEqual(values(stale, from, 'agent_effort'), ['default', 'off', 'low', 'high']);
+  const shown = option(stale, from, 'agent_effort')!;
+  assert.equal(shown.currentValue, 'default');
+  assert.match(shown.description ?? '', /Max is not supported by DeepSeek/);
+  const fixed = withOption(stale, from, 'agent_effort', 'high')!;
+  assert.deepEqual([fixed.agentEffort, fixed.agentEffortPending], ['high', undefined]);
+  assert.equal(withOption(stale, from, 'agent_effort', 'bogus'), undefined);
+  const ordered = withOption(stale, from, 'agent_model', 'Flash')!;
+  assert.deepEqual([ordered.agentEffort, ordered.agentEffortPending], ['max', undefined], 'a switch to a route that supports the pending max activates it');
+
+  const flashStart: Config = { model: 'Opus', agentModel: 'Flash', autonomy: 'high' };
+  assert.ok(values(flashStart, from, 'agent_effort')!.includes('max'));
+  const maxed = withOption(flashStart, from, 'agent_effort', 'max')!;
+  assert.deepEqual([maxed.agentEffort, maxed.agentEffortPending], ['max', undefined]);
+  const switched = withOption(maxed, from, 'agent_model', 'deepseek')!;
+  assert.deepEqual([switched.agentEffort, switched.agentEffortPending], [undefined, 'max'], 'switching to a route that lacks max surfaces stale max');
+  const back = withOption(switched, from, 'agent_model', 'Flash')!;
+  assert.deepEqual([back.agentEffort, back.agentEffortPending], ['max', undefined], 'switching back preserves the requested max');
+  assert.equal(option(withOption(start, from, 'agent_model', 'Plain')!, from, 'agent_effort'), undefined);
+});
+
+test('agent effort follows the route it uses when that route changes', () => {
+  const deepseek = model('DeepSeek', { id: 'deepseek', supportedReasoningEfforts: ['off', 'low', 'high'], defaultReasoningEffort: 'high' });
+  const from = catalog([opus, flash, deepseek]);
+  const inherited: Config = { model: 'Opus', agentEffort: 'max', autonomy: 'high' };
+  assert.ok(values(inherited, from, 'agent_effort')!.includes('max'));
+  const switched = withOption(inherited, from, 'model', 'deepseek')!;
+  assert.deepEqual([switched.model, switched.agentEffort, switched.agentEffortPending], ['deepseek', undefined, 'max']);
+  assert.match(option(switched, from, 'agent_effort')!.description ?? '', /Max is not supported by DeepSeek/);
+  const back = withOption(switched, from, 'model', 'Opus')!;
+  assert.deepEqual([back.agentEffort, back.agentEffortPending], ['max', undefined]);
+
+  const selected: Config = { model: 'Opus', agentModel: 'Flash', agentEffort: 'max', autonomy: 'high' };
+  const moved = withOption(selected, from, 'model', 'deepseek')!;
+  assert.deepEqual([moved.model, moved.agentModel, moved.agentEffort, moved.agentEffortPending], ['deepseek', 'Flash', 'max', undefined]);
+});
+
+test('agent model and effort picks agree in either order', () => {
+  const deepseek = model('DeepSeek', { id: 'deepseek', supportedReasoningEfforts: ['off', 'low', 'high'], defaultReasoningEffort: 'high' });
+  const from = catalog([opus, flash, deepseek]);
+  const start: Config = { model: 'Opus', autonomy: 'high' };
+  const modelFirst = withOption(withOption(start, from, 'agent_model', 'deepseek')!, from, 'agent_effort', 'max')!;
+  const effortFirst = withOption(withOption(start, from, 'agent_effort', 'max')!, from, 'agent_model', 'deepseek')!;
+  for (const config of [modelFirst, effortFirst]) {
+    assert.deepEqual([config.agentModel, config.agentEffort, config.agentEffortPending], ['deepseek', undefined, 'max']);
+    assert.deepEqual(values(config, from, 'agent_effort'), ['default', 'off', 'low', 'high']);
+    assert.match(option(config, from, 'agent_effort')!.description ?? '', /Max is not supported by DeepSeek/);
+  }
+  const supported: Config = { model: 'Opus', agentModel: 'deepseek', autonomy: 'high' };
+  const one = withOption(withOption(supported, from, 'agent_effort', 'high')!, from, 'agent_model', 'Flash')!;
+  const two = withOption(withOption(supported, from, 'agent_model', 'Flash')!, from, 'agent_effort', 'high')!;
+  assert.deepEqual([one.agentModel, one.agentEffort, one.agentEffortPending], ['Flash', 'high', undefined]);
+  assert.deepEqual([two.agentModel, two.agentEffort, two.agentEffortPending], ['Flash', 'high', undefined]);
+});
+
+test('unknown and empty agent routes do not invent effort levels', () => {
+  const empty = model('Empty', { id: 'empty', supportedReasoningEfforts: [], defaultReasoningEffort: 'none' });
+  const missing = { id: 'missing', displayName: 'Missing' } as unknown as ModelInfo;
+  const disabled = model('Disabled', { id: 'disabled', supportedReasoningEfforts: ALL, disabledReasoningEfforts: ['xhigh', 'max'], defaultReasoningEffort: 'high' });
+  const offAll = model('AllOff', { id: 'allOff', supportedReasoningEfforts: ALL, disabledReasoningEfforts: ALL, defaultReasoningEffort: 'high' });
+  const from = catalog([opus, flash, plain, empty, missing, disabled, offAll]);
+  const hidden = { model: 'Opus', agentModel: 'empty', autonomy: 'high' } as Config;
+  assert.equal(option(hidden, from, 'agent_effort'), undefined, 'an empty route has no levels to offer');
+  const staleEmpty = withOption(hidden, from, 'agent_effort', 'low')!;
+  assert.deepEqual([staleEmpty.agentEffort, staleEmpty.agentEffortPending], [undefined, 'low']);
+  assert.deepEqual(values(staleEmpty, from, 'agent_effort'), ['default'], 'a stale level can still be cleared');
+  const cleared = withOption(staleEmpty, from, 'agent_effort', 'default')!;
+  assert.deepEqual([cleared.agentEffort, cleared.agentEffortPending], [undefined, undefined]);
+
+  const unknown = { model: 'Opus', agentModel: 'missing', agentEffort: 'max', autonomy: 'high' } as Config;
+  assert.deepEqual(values(unknown, from, 'agent_effort'), ['default', 'max'], 'an unknown route keeps only its saved choice visible');
+  assert.equal(withSettings(unknown, from, {}).agentEffort, 'max', 'an unknown route keeps its effort');
+  assert.equal(withOption(unknown, from, 'agent_effort', 'high'), undefined, 'an unknown route accepts no new level as supported');
+  assert.equal(withOption(unknown, from, 'agent_effort', ''), undefined, 'an empty value is not a level');
+  assert.equal(withOption(unknown, from, 'agent_effort', 'max')!.agentEffort, 'max', 'its saved choice stays selectable');
+  const bare = { model: 'Opus', agentModel: 'missing', autonomy: 'high' } as Config;
+  assert.equal(option(bare, from, 'agent_effort'), undefined, 'an unknown route with no saved choice offers nothing');
+  assert.equal(withOption(bare, from, 'agent_effort', 'high'), undefined);
+  const corrupt = { model: 'Opus', agentModel: 'missing', agentEffort: '', autonomy: 'high' } as Config;
+  assert.equal(option(corrupt, from, 'agent_effort'), undefined, 'an empty saved value makes no synthetic choice');
+
+  const staleReported = withSettings({ model: 'Opus', agentModel: 'disabled', agentEffort: 'max', autonomy: 'high' }, from, {
+    tags: [{ name: 'mission-v2', metadata: { kind: 'orchestrator', agentModel: 'disabled', agentReasoningEffort: 'high' } }],
+  });
+  assert.deepEqual([staleReported.agentEffort, staleReported.agentEffortPending], ['high', 'max'], 'reported high does not erase a stale request excluded by the catalog');
+  const clearedReport = withSettings({ model: 'Opus', agentModel: 'disabled', agentEffort: 'high', autonomy: 'high' }, from, {
+    tags: [{ name: 'mission-v2', metadata: { kind: 'orchestrator', agentModel: 'disabled', agentReasoningEffort: '' } }],
+  });
+  assert.deepEqual([clearedReport.agentEffort, clearedReport.agentEffortPending], [undefined, undefined], 'an empty reported effort clears like before');
+  const pendingKept = withSettings({ model: 'Opus', agentModel: 'disabled', agentEffortPending: 'max', agentEffort: 'high', autonomy: 'high' }, from, {
+    tags: [{ name: 'mission-v2', metadata: { kind: 'orchestrator', agentModel: 'disabled', agentReasoningEffort: '' } }],
+  });
+  assert.deepEqual([pendingKept.agentEffort, pendingKept.agentEffortPending], [undefined, 'max'], 'a reported clearing does not erase a stale request the catalog still excludes');
+
+  const reportedOnSupported = withSettings({ model: 'Opus', agentModel: 'Flash', agentEffort: 'max', autonomy: 'high' }, MODELS, {
+    tags: [{ name: 'mission-v2', metadata: { kind: 'orchestrator', agentModel: 'Flash', agentReasoningEffort: 'high' } }],
+  });
+  assert.deepEqual([reportedOnSupported.agentEffort, reportedOnSupported.agentEffortPending], ['high', undefined], 'a reported level on a route that supports both replaces the saved one, as an external edit can');
+
+  const limited: Config = { model: 'Opus', agentModel: 'disabled', autonomy: 'high' };
+  assert.deepEqual(values(limited, from, 'agent_effort'), ['default', 'off', 'low', 'medium', 'high']);
+  const refused = withOption(limited, from, 'agent_effort', 'max')!;
+  assert.deepEqual([refused.agentEffort, refused.agentEffortPending], [undefined, 'max']);
+
+  const offStart: Config = { model: 'Opus', agentModel: 'allOff', autonomy: 'high' };
+  assert.equal(option(offStart, from, 'agent_effort'), undefined, 'a route with every level turned off offers none');
+  const staleOff = withOption(offStart, from, 'agent_effort', 'high')!;
+  assert.deepEqual([staleOff.agentEffort, staleOff.agentEffortPending], [undefined, 'high']);
+  assert.equal(withOption(staleOff, from, 'agent_effort', 'default')!.agentEffortPending, undefined);
 });
 
 test('autonomy offers what the organization allows', () => {

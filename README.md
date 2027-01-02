@@ -200,6 +200,14 @@ If you manage large custom/BYOK model lists across multiple accounts or proxies 
 - `--doctor` validates `prompt.md` and reports only size/line counts (never contents).
 - Keep local `prompt.md` and `models.json` files out of version control.
 
+### Agent model and effort
+
+**Agent model** and **Agent effort** in T3 Code's model menu apply to the agents that the orchestrator starts. **Same as orchestrator** shares the orchestrator's model and effort.
+
+- **Agent effort** choices follow the selected agent route: the chosen agent model, or the orchestrator model when shared. A level a model does not advertise, or that Droid disabled, is not offered.
+- If a saved or requested level is no longer supported on that route, or Droid reports a different level right after you set it, the bridge keeps your request visible and blocks your next message, `/tell`, or `/compact` until you pick another level. Supported requests, including `max` where the route advertises it, reach Droid unchanged.
+- T3 Code 0.1.18 can skip a stored option value that its old option list does not offer before the bridge sees it. If a thread does not apply the agent effort you expected after a model switch or upgrade, pick a supported level again in that thread.
+
 ## Commands
 
 | Command | Description |
@@ -429,7 +437,7 @@ T3 Code renders full views for the orchestrator and simpler views for subagents.
 - **Disconnects and restarts:** work completed while T3 is disconnected catches up on your next message. After a restart, T3 reports stopped background work; the bridge instead tells the orchestrator which agents are still working. If the daemon drops, active agents appear failed until your next message reconnects and catches up. Threads also open offline from T3's local history (model or effort changes made offline are lost if T3 quits before sending). Closed and archived agents stay closed until messaged.
 - **Archiving and resuming:** deleting a T3 thread does not archive its workstream. Delete its session under **Settings → Providers → [provider] → Native sessions** (click **Refresh provider status** at the top of **Providers** if missing) to stop and archive the workstream and its local agents (restorable in the Factory app; remote agents are untouched). Workstreams started in the Factory app appear under **Settings → Providers → [provider] → Native sessions → List sessions** and can be resumed.
 - **Short text generation:** when T3 uses this provider for **Settings → Threads → Text generation model** (thread titles, commit messages), it runs a plain local-only Droid session instead of a workstream.
-- **Effort and command queuing:** **Agent effort** changes take effect on an agent's next turn. T3 queues slash commands while the orchestrator is busy, so `/stop` for one agent waits for the current orchestrator turn to finish.
+- **Effort and command queuing:** **Agent effort** changes take effect on an agent's next turn; a level the route does not support, or Droid does not accept, blocks work until changed ([details](#agent-model-and-effort)). T3 queues slash commands while the orchestrator is busy, so `/stop` for one agent waits for the current orchestrator turn to finish.
 - **Pinned SDKs and logs:** both underlying SDKs use experimental APIs and are exact-pinned in `package.json` (see [`CONTRIBUTING.md`](CONTRIBUTING.md)). Session state, `skills.json`, and `daemon.log` live in `~/.local/state/t3-droid-workstreams` (or `$XDG_STATE_HOME/t3-droid-workstreams`).
 
 </details>

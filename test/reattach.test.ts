@@ -171,6 +171,33 @@ test('picks made while the connection is gone are kept until Droid has them, exc
   assert.equal((second.calls.find((c) => c.name === 'agentSettings')!.args[0] as any).agentModel, 'small');
 });
 
+test('an explicit agent effort refused while catching up blocks the message until changed', async (t) => {
+  const { second, h, sessionId, cut, set } = await atWork(t);
+  await cut();
+  second.configure(ORCHESTRATOR, { modelId: 'big', autonomyLevel: 'high' });
+  await set('agent_model', 'big');
+  await set('agent_effort', 'high');
+  second.on('unstable.workstreams.updateSettings', (_orchestrator: unknown, settings: any) => {
+    if (settings.agentReasoningEffort === 'high') {
+      second.configure(ORCHESTRATOR, { tags: [{ name: 'mission-v2', metadata: { kind: 'orchestrator', agentModel: 'big', agentReasoningEffort: 'low' } }] });
+    }
+  });
+  await assert.rejects(
+    h.prompt(sessionId, 'And?'),
+    (error: any) => error.code === -32603 && /Agent effort High was not accepted by Big \(the effective level is Low\), so your message was not sent/.test(error.message),
+  );
+  assert.deepEqual(sent(second), [], 'nothing is sent while the refused request stands');
+  const shown = h.of(sessionId, 'config_option_update').at(-1)!.configOptions as any[];
+  const effort = shown.find((o) => o.configId === 'agent_effort')!;
+  assert.equal(effort.currentValue, 'low');
+  assert.match(effort.description ?? '', /Requested High was not accepted by Big/);
+
+  second.off('unstable.workstreams.updateSettings');
+  await set('agent_effort', 'low');
+  await h.prompt(sessionId, 'And now?');
+  assert.deepEqual(sent(second), ['And now?']);
+});
+
 test('a second message does not overtake the picks that the first one brings to Droid', async (t) => {
   const { second, h, sessionId, cut, set } = await atWork(t);
   await cut();

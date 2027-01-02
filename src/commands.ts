@@ -94,6 +94,8 @@ export interface CommandParts {
   whyNot(agent: Agent): string | undefined;
   /** The user wants it at rest. */
   stopping(agent: Agent): void;
+  /** Rejects an unsupported or refused agent effort before a paid dispatch. */
+  checkAgentEffort(): void;
 }
 
 /** Documents one `/space` lists. */
@@ -149,6 +151,7 @@ export class Commands {
       const orchestrator = this.#parts.orchestrator();
       // T3 shows "Context compacted" for every `/compact` that does not fail.
       if (orchestrator === undefined) throw new Error('There is nothing to compact yet.');
+      this.#parts.checkAgentEffort();
       await orchestrator.compact(instructions === '' ? {} : { customInstructions: instructions });
     });
   }
