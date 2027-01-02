@@ -249,17 +249,23 @@ for (const [what, watch] of [
     put(docs, task('TASK-1', 'todo'));
     let found: FoundTasks | undefined;
     const files = new TaskFiles((now) => (found = now));
-    const seconds = async (count: number) => {
+    const seconds = async (count: number, expected?: string) => {
       for (let i = 0; i < count; i++) {
         t.mock.timers.tick(1000);
-        for (let turns = 0; turns < 20; turns++) await new Promise((resolve) => setImmediate(resolve));
+        // Real disk reads are not driven by the mocked clock; give them real time after each tick.
+        const deadline = performance.now() + 50;
+        while (performance.now() < deadline && (expected === undefined || found?.tasks[0]?.status !== expected)) {
+          await new Promise((resolve) => setImmediate(resolve));
+        }
+        if (expected !== undefined && found?.tasks[0]?.status === expected) return;
       }
     };
     files.follow(docs);
+    // The first phase must use up the startup look and all 30 mocked seconds, so only the periodic recheck can find the change.
     await seconds(30);
     assert.equal(found?.tasks[0]?.status, 'todo');
     put(docs, task('TASK-1', 'done', 1));
-    await seconds(30);
+    await seconds(30, 'done');
     assert.equal(found?.tasks[0]?.status, 'done');
     files.close();
     assert.ok(logged.mock.callCount() <= 1, 'the log says it once');
