@@ -1,6 +1,6 @@
 {
   "name": "t3-droid-workstreams",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "type": "module",
   "description": "Unofficial ACP v2 bridge that runs Factory Droid Workstreams as a T3 Code provider",
   "license": "MIT",
