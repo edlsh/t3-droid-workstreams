@@ -89,9 +89,11 @@ npm link
 
 ## T3 Code setup
 
+T3 Code is the app where you open a project folder, start threads, and pick a coding agent. Install it from [t3.codes](https://t3.codes) if you have not yet.
+
 ### 3. Add the provider in T3 Code
 
-Open **Settings → Providers → Add provider → Set up manually → Run a local command** in T3 Code *(on mobile: **Add provider → Enter manually → Local command**)*.
+Open **Settings → Providers → Add provider → Set up manually → Run a local command** in T3 Code *(on mobile: **Add provider → Enter manually**, then set **Agent source** to **Local command**)*.
 
 | Field | Value |
 | --- | --- |
@@ -119,10 +121,23 @@ ok      Node 24.x.x
 skipped prompt.md (not present)
 ok      droid 1.42.0 at /home/user/.local/bin/droid
 ok      agents can run droid
+starting droid daemon on port 37643
 ok      the droid daemon answers on port 37643
 ok      Factory accepts the key
 ok      42 models
 ```
+
+When `--doctor` has to start the daemon, that `starting droid daemon on port 37643` line appears on stderr. On later runs, `ok      agents can run droid` becomes a `skipped whether agents can run droid…` line instead; that is normal.
+
+### 5. Run your first workstream
+
+In T3 Code, click **Add project** (or open a folder), choose **New thread**, pick this provider and an orchestrator model in the composer's model menu, and send a message. The workstream starts with that first message and uses Factory credits from then on; opening an empty thread uses no credits. Every agent the orchestrator spawns appears as a subagent with its own live timeline, for example after:
+
+```text
+Use a subagent to list this project's files and summarize what the repository does.
+```
+
+> **Commands run without asking by default.** T3 Code's default permission mode is **Full access**, and this bridge's Autonomy defaults to `high` unless your Droid setting says otherwise, so agents edit files and run commands without approval. Choosing **Supervised** in T3 Code alone does not change that: also choose an **Autonomy** level below **High** in the picker (see [Autonomy and Plan](#autonomy-and-plan)).
 
 ## Configuration
 
@@ -357,8 +372,9 @@ FACTORY_API_KEY=<YOUR_FACTORY_API_KEY> t3-droid-workstreams --doctor
 
 Export any custom `DROID_WS_*` or `XDG_*` variables in the same terminal so `--doctor` validates the exact configuration T3 Code uses.
 
-### "The provider needs you to sign in" or `identity_mismatch`
+### "The provider needs you to sign in" or "Droid refused FACTORY_API_KEY"
 
+- If `--doctor` prints `Droid refused FACTORY_API_KEY`, the key belongs to a different Factory account or organization than the one `droid` is signed in to.
 - Verify `FACTORY_API_KEY` is set in the provider's **Environment variables** in T3 Code.
 - Verify `droid` is signed in locally (`droid`, then `/login`) to the **exact same Factory account and organization** that issued `FACTORY_API_KEY`.
 - Open the provider's settings in T3 Code and click **Sign in** (or run `--doctor`) to see the exact reason.
@@ -405,7 +421,7 @@ droid daemon --port 37643
 ### Other common errors
 
 - **Port already in use:** another process holds `37643`. Set `DROID_WS_PORT` to a free port in T3 Code's provider settings.
-- **"Session limit reached":** `droid daemon` allows 50 open sessions across all clients; idle sessions close automatically after ~30 minutes.
+- **"Session limit reached":** `droid daemon` reached the limit on live sessions set by your Factory organization. `--max-sessions` replaces that ceiling when you start the daemon yourself, and the `maxDaemonSessions` setting can lower it. End agents or workstreams you no longer need, then try again.
 - **MCP server needs sign-in:** run `droid mcp auth <server>` in a terminal.
 - **Damaged session file (`*.json.damaged`):** unparseable state files under `<stateDir>/sessions/` are kept aside as `<id>.json.damaged` so T3 can keep opening other threads.
 
@@ -435,7 +451,7 @@ T3 Code renders full views for the orchestrator and simpler views for subagents.
 - **Mid-turn messages and Stop:** sending a message mid-turn does not interrupt the current step unless it starts Plan; Droid reads it right after, and any step waiting for approval is refused. T3's **Stop** button stops the orchestrator and all agents and dismisses open questions without answers, while quitting T3 stops nothing and preserves open questions for your next message. Switching providers mid-turn stops the orchestrator on your next message while agents continue.
 - **Background commands:** **Stop** does not terminate background commands Droid already launched; they finish without waking any agent. If the orchestrator ends a turn with its own background command still running, T3 shows a running command until it exits, then the orchestrator resumes automatically.
 - **Disconnects and restarts:** work completed while T3 is disconnected catches up on your next message. After a restart, T3 reports stopped background work; the bridge instead tells the orchestrator which agents are still working. If the daemon drops, active agents appear failed until your next message reconnects and catches up. Threads also open offline from T3's local history (model or effort changes made offline are lost if T3 quits before sending). Closed and archived agents stay closed until messaged.
-- **Archiving and resuming:** deleting a T3 thread does not archive its workstream. Delete its session under **Settings → Providers → [provider] → Native sessions** (click **Refresh provider status** at the top of **Providers** if missing) to stop and archive the workstream and its local agents (restorable in the Factory app; remote agents are untouched). Workstreams started in the Factory app appear under **Settings → Providers → [provider] → Native sessions → List sessions** and can be resumed.
+- **Archiving and resuming:** deleting a T3 thread does not archive its workstream. To stop and archive a workstream and its local agents (restorable in the Factory app; remote agents are untouched), delete its T3 thread first if it has one (**Delete** stays disabled until you do), then open **Settings → Providers → [provider] → Native sessions**, choose the project whose folder matches the workstream, and click **Delete** next to the session. The card needs at least one project added in T3 Code, and lists only sessions from the chosen project's folder; click **Refresh provider status** at the top of **Providers** if the card is missing. Workstreams started in the Factory app appear under **List sessions** for that folder (click **Refresh** to reload) and can be imported and resumed.
 - **Short text generation:** when T3 uses this provider for **Settings → Threads → Text generation model** (thread titles, commit messages), it runs a plain local-only Droid session instead of a workstream.
 - **Effort and command queuing:** **Agent effort** changes take effect on an agent's next turn; a level the route does not support, or Droid does not accept, blocks work until changed ([details](#agent-model-and-effort)). T3 queues slash commands while the orchestrator is busy, so `/stop` for one agent waits for the current orchestrator turn to finish.
 - **Pinned SDKs and logs:** both underlying SDKs use experimental APIs and are exact-pinned in `package.json` (see [`CONTRIBUTING.md`](CONTRIBUTING.md)). Session state, `skills.json`, and `daemon.log` live in `~/.local/state/t3-droid-workstreams` (or `$XDG_STATE_HOME/t3-droid-workstreams`).
