@@ -40,10 +40,14 @@ jobs:
         run: npm test
 
       - name: Validate release tag matches package version
-        if: github.ref_type == 'tag'
         env:
+          REF_TYPE: ${{ github.ref_type }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
+          if [ "$REF_TYPE" != "tag" ]; then
+            echo "Publishing requires a tag, but this run started from a ${REF_TYPE:-unknown} (${RELEASE_TAG:-unknown}). Start a release or run this workflow from a tag such as vX.Y.Z." >&2
+            exit 1
+          fi
           TAG="$RELEASE_TAG"
           TAG="${TAG#v}"
           VERSION="$(node -p "require('./package.json').version")"
