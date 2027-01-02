@@ -2,13 +2,18 @@
 import { JsonRpcRequestError, type DroidSession, type DroidSessionNotification } from '@factory/droid-sdk';
 import { RequestError, type SessionConfigOption } from '@agentclientprotocol/sdk/experimental/v2';
 import { rightsError } from './errors.ts';
-import { agentSettings, allowed, configOptions, fit, isAbove, isPlanned, KEEP, levelMeaning, levelName, modelSettings, NO_CATALOG, readCatalog, usableModels, wantsPlan, withOption, withSettings, type Config } from './options.ts';
+import { agentEffortMismatch, agentEffortProblem, agentEffortRefused, agentSettings, allowed, configOptions, fit, isAbove, isPlanned, KEEP, levelMeaning, levelName, modelSettings, NO_CATALOG, readCatalog, reportedAgentEffort, usableModels, wantsPlan, withOption, withSettings, type Config } from './options.ts';
 import { heldAgain, PLAN_LIMITS, type PlanMode } from './planmode.ts';
 import type { Roster } from './roster.ts';
 import type { KnownAutonomy } from './state.ts';
 import type { Listener, Thread } from './thread.ts';
 
 type Change = Parameters<DroidSession['updateSettings']>[0];
+
+interface AgentRefusal {
+  requested: string;
+  reported: string;
+}
 
 /** The options for the agents that the orchestrator starts. */
 const AGENTS = ['agent_model', 'agent_effort'];
@@ -29,6 +34,8 @@ export class Settings implements Listener {
   readonly #owed = new Set<'orchestrator' | 'agents'>();
   /** Plan takes a while to reach every agent, and one that ended meanwhile would leave some of them limited. */
   #last: Promise<unknown> = Promise.resolve();
+  /** The explicit agent effort sent with the start whose immediate report has yet to be read. */
+  #startRequest: string | undefined;
 
   constructor(thread: Thread, roster: Roster, plan: PlanMode, warn: (title: string, description: string) => void) {
     this.#thread = thread;
@@ -41,9 +48,17 @@ export class Settings implements Listener {
     return configOptions(this.#thread.saved.config, this.#thread.catalog);
   }
 
+  /** Rejects a message before Droid can spend anything on a stale explicit agent effort. */
+  checkAgentEffort(): void {
+    const mismatch = agentEffortMismatch(this.#thread.saved.config, this.#thread.catalog);
+    if (mismatch !== undefined) throw new RequestError(-32603, agentEffortProblem(mismatch));
+  }
+
   /** The settings a workstream starts with. */
   forStart() {
+    this.checkAgentEffort();
     const { config } = this.#thread.saved;
+    this.#startRequest = config.agentEffort;
     return {
       ...(modelSettings(config, this.#thread.catalog) as { modelId: string }),
       ...(config.agentModel === undefined ? {} : { agentModel: config.agentModel }),
@@ -54,12 +69,18 @@ export class Settings implements Listener {
   }
 
   /** The orchestrator that was started or joined; one that runs already may have been changed elsewhere. */
-  follow(orchestrator: DroidSession): void {
+  follow(orchestrator: DroidSession, justStarted = false): void {
     const { saved } = this.#thread;
+    const asked = justStarted ? this.#startRequest : undefined;
+    this.#startRequest = undefined;
     this.#orchestrator = orchestrator;
     // One that was just started has what was picked before that, and no agents yet.
     if (saved.orchestratorId === undefined && (wantsPlan(saved.config) ? this.#inEffect(orchestrator) : orchestrator.settings.autonomyLevel === saved.config.autonomy)) delete saved.config.unapplied;
     const before = this.options;
+    if (asked !== undefined) {
+      const reported = reportedAgentEffort(orchestrator.settings);
+      if (reported !== undefined && reported !== asked) saved.config = agentEffortRefused(saved.config, this.#thread.catalog, asked, reported);
+    }
     this.#read(orchestrator);
     if (this.#untold) this.#emit();
     else this.#report(before);
@@ -194,6 +215,7 @@ export class Settings implements Listener {
           next = withOption(saved.config, catalog, configId, value);
         }
       }
+      const isPendingEffort = configId === 'agent_effort' && next?.agentEffortPending !== undefined;
       if (configId === 'autonomy') await this.#pick(value as string);
       else if (next === undefined) {
         // T3 sends only what it was offered, so its list is old.
@@ -209,9 +231,13 @@ export class Settings implements Listener {
           this.#hide();
         }
         const orchestrator = this.#orchestrator;
-        if (orchestrator !== undefined) await this.#change(orchestrator, this.options, () => this.#apply(orchestrator, saved.config, next));
-        else if (saved.orchestratorId !== undefined) this.#owed.add(AGENTS.includes(configId) ? 'agents' : 'orchestrator');
-        saved.config = next;
+        let refusal: AgentRefusal | undefined;
+        if (orchestrator !== undefined && !isPendingEffort) {
+          await this.#change(orchestrator, this.options, async () => {
+            refusal = await this.#apply(orchestrator, saved.config, next);
+          });
+        } else if (saved.orchestratorId !== undefined && !isPendingEffort) this.#owed.add(AGENTS.includes(configId) ? 'agents' : 'orchestrator');
+        saved.config = refusal === undefined ? next : agentEffortRefused(next, catalog, refusal.requested, refusal.reported);
       }
       // Not at once: T3 tries every model on a session that it then deletes.
       this.#thread.saveSoon();
@@ -316,11 +342,13 @@ export class Settings implements Listener {
    */
   beforePrompt(isHeard: () => boolean): Promise<void> {
     return this.#inTurn(async () => {
+      this.checkAgentEffort();
       const orchestrator = this.#orchestrator;
       if (orchestrator === undefined) return;
       await this.#takePending(isHeard);
       await this.#enforce(orchestrator);
       await this.#catchUp(orchestrator);
+      this.checkAgentEffort();
     });
   }
 
@@ -368,14 +396,16 @@ export class Settings implements Listener {
   async #catchUp(orchestrator: DroidSession): Promise<void> {
     const { saved, catalog } = this.#thread;
     const { model, effort, agentModel, agentEffort } = saved.config;
+    const before = this.options;
     // The config has the picks already, so what changes shows only against what Droid says.
     let has = withSettings({ model: '', autonomy: saved.config.autonomy }, catalog, orchestrator.settings);
     for (const [who, picked] of [['orchestrator', { model, effort }], ['agents', { agentModel, agentEffort }]] as const) {
       if (!this.#owed.has(who)) continue;
       const next = { ...has, ...picked };
+      let refusal: AgentRefusal | undefined;
       await this.#change(orchestrator, this.options, async () => {
         try {
-          await this.#apply(orchestrator, has, next);
+          refusal = await this.#apply(orchestrator, has, next);
         } catch (error) {
           // Kept, one that Droid says no to would hold back every message.
           if (error instanceof JsonRpcRequestError) this.#owed.delete(who);
@@ -383,8 +413,13 @@ export class Settings implements Listener {
         }
       });
       this.#owed.delete(who);
+      if (refusal !== undefined) {
+        saved.config = agentEffortRefused(saved.config, catalog, refusal.requested, refusal.reported);
+        this.#thread.saveSoon();
+      }
       has = next;
     }
+    this.#report(before);
   }
 
   /** Brings the orchestrator and all its agents to the Plan or level in the config. */
@@ -434,16 +469,24 @@ export class Settings implements Listener {
     }
   }
 
-  async #apply(orchestrator: DroidSession, before: Config, next: Config): Promise<void> {
+  async #apply(orchestrator: DroidSession, before: Config, next: Config): Promise<AgentRefusal | undefined> {
     const { droid, catalog } = this.#thread;
     if (next.model !== before.model || next.effort !== before.effort) await orchestrator.updateSettings(modelSettings(next, catalog) as Change);
+    let refusal: AgentRefusal | undefined;
     if (next.agentModel !== before.agentModel || next.agentEffort !== before.agentEffort) {
+      const asked = next.agentEffort;
       await droid.unstable.workstreams.updateSettings(orchestrator, {
         agentModel: next.agentModel ?? null,
         agentReasoningEffort: (next.agentEffort ?? null) as never,
       });
+      if (asked !== undefined) {
+        const reported = reportedAgentEffort(orchestrator.settings);
+        if (reported !== undefined && reported !== asked) refusal = { requested: asked, reported };
+      }
     }
-    await this.#tellAgents(before, next);
+    const effective = refusal === undefined ? next : agentEffortRefused(next, catalog, refusal.requested, refusal.reported);
+    await this.#tellAgents(before, effective);
+    return refusal;
   }
 
   /** Droid passes on only a model or effort picked for agents, not what they share with the orchestrator. */

@@ -136,3 +136,193 @@ test('a default that cannot run a workstream is replaced by the worker model, an
   const { configOptions } = await h.agent.request('session/new', { cwd: '/work' });
   assert.equal(valueOf(configOptions!, 'model'), 'worker');
 });
+
+function effortFake() {
+  const fake = new FakeDroid();
+  fake.models = [
+    { id: 'big', displayName: 'Big', supportedReasoningEfforts: ['low', 'high'], defaultReasoningEffort: 'high' },
+    { id: 'deepseek', displayName: 'DeepSeek', supportedReasoningEfforts: ['off', 'low', 'high'], defaultReasoningEffort: 'high', isCustom: true },
+    { id: 'flash', displayName: 'Flash', supportedReasoningEfforts: ['low', 'high', 'max'], defaultReasoningEffort: 'high', isCustom: true },
+  ];
+  fake.defaults = { missionOrchestratorModel: 'big' };
+  return fake;
+}
+const effortOption = (options: any[], id = 'agent_effort') => options.find((o) => o.configId === id);
+const effortValues = (options: any[]) => effortOption(options)?.options.map((o: any) => o.value);
+
+test('an unsupported agent effort is surfaced before the first prompt instead of normalized', async () => {
+  const fake = effortFake();
+  const { h, sessionId } = await openThread(fake);
+  const set = (configId: string, value: string) => h.agent.request('session/set_config_option', { sessionId, configId, type: 'id', value }) as Promise<any>;
+  const { configOptions: afterModel } = await set('agent_model', 'deepseek');
+  assert.deepEqual(effortValues(afterModel), ['default', 'off', 'low', 'high']);
+
+  const { configOptions: afterMax } = await set('agent_effort', 'max');
+  assert.deepEqual(effortValues(afterMax), ['default', 'off', 'low', 'high']);
+  assert.equal(effortOption(afterMax)!.currentValue, 'default', 'max is not silently stored as high');
+  assert.match(effortOption(afterMax)!.description ?? '', /Max is not supported by DeepSeek/);
+  await assert.rejects(h.prompt(sessionId, 'Go'), (error: any) => error.code === -32603 && /Agent effort Max is not supported by DeepSeek.*message was not sent/i.test(error.message));
+  assert.ok(!fake.calls.some((c) => c.name === 'start' || c.name.startsWith('queueMessage')), 'no workstream started or message spent');
+  assert.ok(!fake.calls.some((c) => JSON.stringify(c.args).includes('max')));
+
+  const { configOptions: afterHigh } = await set('agent_effort', 'high');
+  assert.equal(valueOf(afterHigh, 'agent_effort'), 'high');
+  await h.prompt(sessionId, 'Go');
+  const start = fake.calls.find((c) => c.name === 'start')!.args[0] as any;
+  assert.deepEqual([start.modelId, start.agentModel, start.agentReasoningEffort], ['big', 'deepseek', 'high']);
+  assert.ok(fake.calls.some((c) => c.name.startsWith('queueMessage')));
+});
+
+test('a stale ACP client sending max after resume is rejected before spend', async () => {
+  const fake = effortFake();
+  const open = await running(fake);
+  await open.set('agent_model', 'deepseek');
+  await open.set('agent_effort', 'high');
+  await open.h.bridge.shutdown();
+  const again = harness(fake, open.h.stateDir);
+  await again.initialize();
+  const resumed = await again.agent.request('session/resume', { sessionId: open.sessionId, cwd: '/work' });
+  assert.equal(valueOf(resumed.configOptions as any[], 'agent_effort'), 'high');
+  const { configOptions } = await again.agent.request('session/set_config_option', {
+    sessionId: open.sessionId,
+    configId: 'agent_effort',
+    type: 'id',
+    value: 'max',
+  });
+  const option = effortOption(configOptions as any[])!;
+  assert.equal(option.currentValue, 'high');
+  assert.deepEqual(effortValues(configOptions as any[]), ['default', 'off', 'low', 'high']);
+  assert.match(option.description ?? '', /Max is not supported by DeepSeek/);
+  const before = fake.calls.filter((c) => c.name.startsWith('queueMessage')).length;
+  await assert.rejects(again.prompt(open.sessionId, 'More'), (error: any) => error.code === -32603 && /Agent effort Max is not supported by DeepSeek.*message was not sent/i.test(error.message));
+  assert.equal(fake.calls.filter((c) => c.name.startsWith('queueMessage')).length, before, 'the stale prompt is not spent');
+  assert.ok(!fake.calls.some((c) => JSON.stringify(c.args).includes('max')));
+});
+
+test('a saved stale max survives resume when Droid reports high', async () => {
+  const fake = effortFake();
+  const open = await running(fake);
+  await open.set('agent_model', 'deepseek');
+  await open.set('agent_effort', 'max');
+  fake.configure(ORCHESTRATOR, { tags: [{ name: 'mission-v2', metadata: { kind: 'orchestrator', agentModel: 'deepseek', agentReasoningEffort: 'high' } }] });
+  await open.h.bridge.shutdown();
+  const again = harness(fake, open.h.stateDir);
+  await again.initialize();
+  const { configOptions } = await again.agent.request('session/resume', { sessionId: open.sessionId, cwd: '/work' });
+  const option = effortOption(configOptions as any[])!;
+  assert.equal(option.currentValue, 'high');
+  assert.deepEqual(effortValues(configOptions as any[]), ['default', 'off', 'low', 'high']);
+  assert.match(option.description ?? '', /Max is not supported by DeepSeek/);
+  const before = fake.calls.filter((c) => c.name.startsWith('queueMessage')).length;
+  await assert.rejects(again.prompt(open.sessionId, 'More'), (error: any) => error.code === -32603 && /Agent effort Max is not supported by DeepSeek.*message was not sent/i.test(error.message));
+  assert.equal(fake.calls.filter((c) => c.name.startsWith('queueMessage')).length, before, 'the saved stale request still blocks after resume');
+  assert.ok(!fake.calls.some((c) => JSON.stringify(c.args).includes('max')));
+});
+
+test('a supported max stays selected and reaches the workstream start unchanged', async () => {
+  const fake = effortFake();
+  const { h, sessionId } = await openThread(fake);
+  const set = (configId: string, value: string) => h.agent.request('session/set_config_option', { sessionId, configId, type: 'id', value }) as Promise<any>;
+  const { configOptions: afterModel } = await set('agent_model', 'flash');
+  assert.ok(effortValues(afterModel).includes('max'));
+  const { configOptions: afterMax } = await set('agent_effort', 'max');
+  assert.equal(valueOf(afterMax, 'agent_effort'), 'max');
+  await h.prompt(sessionId, 'Go');
+  const start = fake.calls.find((c) => c.name === 'start')!.args[0] as any;
+  assert.deepEqual([start.modelId, start.agentModel, start.agentReasoningEffort], ['big', 'flash', 'max']);
+  assert.ok(fake.calls.some((c) => c.name.startsWith('queueMessage')));
+});
+
+const agentTags = (effort: string) => [{ name: 'mission-v2', metadata: { kind: 'orchestrator', agentModel: 'flash', agentReasoningEffort: effort } }];
+
+test('a Droid refusal of an explicit start effort blocks the first prompt until it is changed', async () => {
+  const fake = effortFake();
+  fake.beforeStart = async () => fake.configure(ORCHESTRATOR, { tags: agentTags('high') });
+  const { h, sessionId } = await openThread(fake);
+  const set = (configId: string, value: string) => h.agent.request('session/set_config_option', { sessionId, configId, type: 'id', value }) as Promise<any>;
+  await set('agent_model', 'flash');
+  await set('agent_effort', 'max');
+  await assert.rejects(
+    h.prompt(sessionId, 'Go'),
+    (error: any) => error.code === -32603 && /Agent effort Max was not accepted by Flash \(the effective level is High\), so your message was not sent/.test(error.message),
+  );
+  const start = fake.calls.find((c) => c.name === 'start')!.args[0] as any;
+  assert.deepEqual([start.agentModel, start.agentReasoningEffort], ['flash', 'max']);
+  assert.ok(!fake.calls.some((c) => c.name.startsWith('queueMessage')), 'no message is spent after the refusal');
+  const shown = effortOption(h.of(sessionId, 'config_option_update').at(-1)!.configOptions as any[])!;
+  assert.equal(shown.currentValue, 'high');
+  assert.match(shown.description ?? '', /Requested Max was not accepted by Flash/);
+
+  await set('agent_effort', 'high');
+  await h.prompt(sessionId, 'Go again');
+  assert.equal(fake.calls.filter((c) => c.name.startsWith('queueMessage')).length, 1);
+});
+
+test('Droid refusing a supported max on update blocks the next prompt until it is changed', async () => {
+  const fake = effortFake();
+  fake.on('unstable.workstreams.updateSettings', (_orchestrator: unknown, settings: any) => {
+    if (settings.agentReasoningEffort === 'max') fake.configure(ORCHESTRATOR, { tags: agentTags('high') });
+  });
+  const { h, sessionId } = await openThread(fake);
+  const set = (configId: string, value: string) => h.agent.request('session/set_config_option', { sessionId, configId, type: 'id', value }) as Promise<any>;
+  await set('agent_model', 'flash');
+  await h.prompt(sessionId, 'Go');
+  const sent = () => fake.calls.filter((c) => c.name.startsWith('queueMessage')).length;
+  const before = sent();
+  const { configOptions } = await set('agent_effort', 'max');
+  const shown = effortOption(configOptions as any[])!;
+  assert.equal(shown.currentValue, 'high');
+  assert.match(shown.description ?? '', /Requested Max was not accepted by Flash \(the effective level is High\)/);
+  await assert.rejects(
+    h.prompt(sessionId, 'More'),
+    (error: any) => error.code === -32603 && /Agent effort Max was not accepted by Flash \(the effective level is High\), so your message was not sent/.test(error.message),
+  );
+  assert.equal(sent(), before, 'the refused request blocks the prompt');
+
+  const fixed = await set('agent_effort', 'high');
+  assert.equal(effortOption(fixed.configOptions as any[])!.description, undefined);
+  await h.prompt(sessionId, 'Go again');
+  assert.equal(sent(), before + 1);
+});
+
+test('a supported max update is sent unchanged and remains selected', async () => {
+  const fake = effortFake();
+  const { h, sessionId } = await openThread(fake);
+  const set = (configId: string, value: string) => h.agent.request('session/set_config_option', { sessionId, configId, type: 'id', value }) as Promise<any>;
+  await set('agent_model', 'flash');
+  await h.prompt(sessionId, 'Go');
+  fake.on('unstable.workstreams.updateSettings', (_orchestrator: unknown, settings: any) => {
+    if (settings.agentReasoningEffort === 'max') fake.configure(ORCHESTRATOR, { tags: agentTags('max') });
+  });
+  const { configOptions } = await set('agent_effort', 'max');
+  const shown = effortOption(configOptions as any[])!;
+  assert.equal(shown.currentValue, 'max');
+  assert.equal(shown.description, undefined);
+  const patch = fake.calls.findLast((c) => c.name === 'agentSettings')!.args[0] as any;
+  assert.deepEqual([patch.agentModel, patch.agentReasoningEffort], ['flash', 'max']);
+  await h.prompt(sessionId, 'More');
+  assert.equal(fake.calls.filter((c) => c.name.startsWith('queueMessage')).length, 2);
+});
+
+test('a later report from Droid is an independent edit, not a refusal of an accepted request', async () => {
+  const fake = effortFake();
+  fake.beforeStart = async () => fake.configure(ORCHESTRATOR, { tags: agentTags('max') });
+  const { h, sessionId } = await openThread(fake);
+  const set = (configId: string, value: string) => h.agent.request('session/set_config_option', { sessionId, configId, type: 'id', value }) as Promise<any>;
+  await set('agent_model', 'flash');
+  await set('agent_effort', 'max');
+  await h.prompt(sessionId, 'Go');
+  assert.equal((fake.calls.find((c) => c.name === 'start')!.args[0] as any).agentReasoningEffort, 'max');
+
+  fake.configure(ORCHESTRATOR, { tags: agentTags('low') });
+  fake.send(ORCHESTRATOR, { type: 'settings_updated', settings: { tags: agentTags('low') } });
+  const latest = () => h.of(sessionId, 'config_option_update').at(-1)?.configOptions as any[] | undefined;
+  await until(() => {
+    const options = latest();
+    return options !== undefined && effortOption(options)?.currentValue === 'low';
+  }, 'the reported level');
+  const shown = effortOption(latest()!)!;
+  assert.equal(shown.description, undefined, 'the later edit is not described as a refusal');
+  await h.prompt(sessionId, 'Go on');
+  assert.equal(fake.calls.filter((c) => c.name.startsWith('queueMessage')).length, 2);
+});
