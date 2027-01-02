@@ -18,6 +18,17 @@ interface Remembered {
   folders: Record<string, Skill[]>;
 }
 
+const isSkill = (value: unknown): value is Skill => {
+  if (typeof value !== 'object' || value === null) return false;
+  const { name, description } = value as { name?: unknown; description?: unknown };
+  return typeof name === 'string' && (description === undefined || typeof description === 'string');
+};
+
+const skillsIn = (value: unknown): Skill[] =>
+  Array.isArray(value)
+    ? value.filter(isSkill).map(({ name, description }) => ({ name, ...(description === undefined ? {} : { description }) }))
+    : [];
+
 /**
  * Droid lists skills only for a session that exists, and a new thread has none until its first prompt.
  * T3 has one menu for all threads, so a new thread without skills would empty it. Hence the file.
@@ -60,8 +71,16 @@ export class Skills {
 
   #read(): Remembered {
     try {
-      const { everywhere, folders } = JSON.parse(readFileSync(this.#path, 'utf8')) as Partial<Remembered>;
-      return { everywhere: everywhere ?? [], folders: folders ?? {} };
+      const saved: unknown = JSON.parse(readFileSync(this.#path, 'utf8'));
+      if (typeof saved !== 'object' || saved === null) return { everywhere: [], folders: {} };
+      const { everywhere, folders } = saved as { everywhere?: unknown; folders?: unknown };
+      const own: Record<string, Skill[]> = {};
+      if (typeof folders === 'object' && folders !== null && !Array.isArray(folders)) {
+        for (const [folder, list] of Object.entries(folders)) {
+          if (Array.isArray(list)) own[folder] = skillsIn(list);
+        }
+      }
+      return { everywhere: skillsIn(everywhere), folders: own };
     } catch {
       return { everywhere: [], folders: {} };
     }
