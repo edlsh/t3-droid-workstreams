@@ -164,6 +164,24 @@ test('a droid that is not there fails at once, and says what to set', async (t) 
   await quickly(assert.rejects(connect({ ...settings, droidPath: droid.dir }), failure('unavailable', /DROID_WS_DROID/)));
 });
 
+test('a state folder that cannot be written says so, and starts nothing', async (t) => {
+  const { droid, settings } = await setUp(t);
+  const file = join(droid.dir, 'not-a-folder');
+  writeFileSync(file, '');
+  const logDir = join(file, 'state');
+  await quickly(
+    assert.rejects(connect({ ...settings, logDir }), (error: unknown) => {
+      assert.ok(error instanceof DaemonError, String(error));
+      assert.equal(error.reason, 'unavailable');
+      assert.ok(error.message.includes(logDir), error.message);
+      assert.match(error.message, /permissions/i);
+      assert.match(error.message, /XDG_STATE_HOME/);
+      return true;
+    }),
+  );
+  assert.deepEqual(droid.started(), []);
+});
+
 test('another program on the port fails at once, and starts nothing', async (t) => {
   const { droid, settings } = await setUp(t);
   const other = createServer((_, response) => void response.writeHead(404).end());

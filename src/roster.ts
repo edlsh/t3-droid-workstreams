@@ -4,7 +4,7 @@ import type { StateUpdate } from '@agentclientprotocol/sdk/experimental/v2';
 import { spawnPrompt } from './checkpoint.ts';
 import type { Droid } from './daemon.ts';
 import type { Asker } from './dialogs.ts';
-import { attempt, retry } from './errors.ts';
+import { attempt, isGone, isNotRunning, retry } from './errors.ts';
 import { docsFolder } from './folder.ts';
 import { messagesSince, writtenText, type Phase } from './history.ts';
 import type { Attachments } from './prompts.ts';
@@ -704,12 +704,20 @@ export class Roster implements Listener {
   }
 
   async stop(agent: Agent): Promise<void> {
+    let ended = false;
     try {
       // Not over a new connection: that would start a process for an agent that has none.
       await (agent.session?.interrupt() ?? this.#thread.droid.sessions.interrupt(agent.id));
     } catch (error) {
-      console.error(`could not stop agent ${agent.id}:`, error);
-      throw new Error(`Could not reach ${agent.title}.`);
+      if (!isNotRunning(error) && !isGone(error)) {
+        console.error(`could not stop agent ${agent.id}:`, error);
+        throw new Error(`Could not reach ${agent.title}.`);
+      }
+      ended = true;
+    }
+    if (ended) {
+      if (agent.working) agent.settle('cancelled');
+      agent.stoppedAt = Date.now();
     }
     agent.halt();
   }

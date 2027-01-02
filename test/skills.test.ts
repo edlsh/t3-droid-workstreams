@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -75,4 +75,50 @@ test('skills.json lives in stateDir rather than hardcoding ~/.local/state', asyn
   await until(() => offered(later, id), 'the commands');
   assert.deepEqual(skills(offered(later, id)), ['$deploy', '$review']);
   await later.bridge.shutdown();
+});
+
+test('a readable but malformed skills.json is ignored, no $undefined reaches the menu, and the next refresh writes it clean', async (t) => {
+  const start = async (content: unknown) => {
+    const state = mkdtempSync(join(tmpdir(), 't3ws-skills-malformed-'));
+    t.after(() => rmSync(state, { recursive: true, force: true }));
+    const path = join(state, 'skills.json');
+    writeFileSync(path, JSON.stringify(content));
+    const fake = new FakeDroid();
+    const h = harness(fake, undefined, { stateDir: state });
+    await h.initialize();
+    const { sessionId } = await h.agent.request('session/new', { cwd: '/work' });
+    await until(() => offered(h, sessionId), 'the commands');
+    return { fake, h, sessionId, path };
+  };
+
+  for (const content of [
+    { everywhere: 'oops', folders: {} },
+    { everywhere: [null], folders: {} },
+    { everywhere: [], folders: { '/work': 'oops' } },
+    { everywhere: [], folders: [] },
+  ]) {
+    const { h, sessionId } = await start(content);
+    assert.ok(offered(h, sessionId)!.every((name) => name !== '$undefined'), `no $undefined from ${JSON.stringify(content)}`);
+    await h.bridge.shutdown();
+  }
+
+  const { fake, h, sessionId, path } = await start({
+    everywhere: [{ name: 'review', description: 'Reviews code' }, null, { description: 'no name' }, { name: 7 }, { name: 'bad', description: 7 }],
+    folders: {
+      '/work': [null, { name: 5 }, { name: 'bad', description: 7 }, []],
+      '/elsewhere': 'oops',
+      '/other': [{ name: 'other' }],
+    },
+  });
+  assert.deepEqual(skills(offered(h, sessionId)), ['$review']);
+  assert.ok(offered(h, sessionId)!.every((name) => name !== '$undefined'));
+  fake.skills = SKILLS;
+  await h.prompt(sessionId, 'Go');
+  await until(() => skills(offered(h, sessionId))?.length === 2, 'the refreshed skills');
+  assert.deepEqual(skills(offered(h, sessionId)), ['$deploy', '$review']);
+  await h.bridge.shutdown();
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), {
+    everywhere: [{ name: 'review', description: 'Reviews code' }],
+    folders: { '/other': [{ name: 'other' }], '/work': [{ name: 'deploy' }] },
+  });
 });

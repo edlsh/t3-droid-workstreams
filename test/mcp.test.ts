@@ -237,6 +237,31 @@ test('T3 tools that are neither allowed nor blocked are logged by name, once Dro
   assert.equal(await idle(['t3-code__t3_swarm_start']), 0, 'once is enough');
 });
 
+test('a failed T3 tool check is tried again on the next idle event, one check at a time', async (t) => {
+  const log = t.mock.method(console, 'error', () => {});
+  const { fake } = await started();
+  const pending: { resolve: (tools: any[]) => void; reject: (error: Error) => void }[] = [];
+  fake.on('listTools', () => new Promise<any[]>((resolve, reject) => pending.push({ resolve, reject })));
+  const idle = async () => {
+    fake.working(ORCHESTRATOR, true);
+    fake.working(ORCHESTRATOR, false);
+    await tick();
+  };
+  await idle();
+  await idle();
+  assert.equal(pending.length, 1, 'two idle events close together start one check');
+  pending[0]!.reject(new Error('not ready'));
+  await tick();
+  assert.match(String(log.mock.calls[0]?.arguments[0]), /could not check T3's tools/);
+  await idle();
+  assert.equal(pending.length, 2, 'a failed check is tried again');
+  pending[1]!.resolve([{ id: 't3-code__t3_swarm_start' }]);
+  await tick();
+  assert.match(String(log.mock.calls[1]?.arguments[0]), /t3-code__t3_swarm_start/);
+  await idle();
+  assert.equal(pending.length, 2, 'once it has the tools, there is no check again');
+});
+
 test('no server is started for a session without a prompt, or for a title', async () => {
   const fake = new FakeDroid();
   fake.on('sessions.create', () => ({

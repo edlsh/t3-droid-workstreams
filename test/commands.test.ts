@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { JsonRpcRequestError } from '@factory/droid-sdk';
 import { findAgents, splitTarget } from '../src/commands.ts';
 import { AGENT, FakeDroid, harness, openThread, ORCHESTRATOR, tick, until } from './fake.ts';
 
@@ -266,6 +267,64 @@ test('/stop also stops an agent it cannot follow, and does not claim so when it 
   fake.on('sessions.interrupt', (id: string) => void stopped.push(id));
   assert.equal(await say('/stop 1'), 'Stopped Writer.');
   assert.deepEqual(stopped, [AGENT]);
+});
+
+test('/stop, /stop all: an agent whose session already ended is stopped, cards and all, while other failures leave it running', async () => {
+  const UNFOLLOWED = '33333333-4444-4555-8666-777777777777';
+  const { fake, h, sessionId, say } = await running();
+  const card = (id: string) => h.of(sessionId, 'subagent_update').filter((u: any) => u.sessionId === id).at(-1);
+  const notRunning = () => new JsonRpcRequestError('RPC Error: No active session found for ID', { code: -32603, message: 'No active session found for ID' }, 'r1');
+  const gone = () => new JsonRpcRequestError('Session not found', { code: -32004, message: 'Session not found' }, 'r1');
+
+  fake.spawn(AGENT, 'Writer');
+  fake.spawn(SECOND, 'Tester');
+  await until(() => fake.listeners.has(AGENT) && fake.listeners.has(SECOND), 'the agents');
+  for (const id of [AGENT, SECOND]) fake.working(id, true);
+  await tick();
+
+  const closed: AbortSignal[] = [];
+  h.onAsk((_request, signal) => new Promise((resolve) => {
+    closed.push(signal);
+    signal.addEventListener('abort', () => resolve({ action: 'cancel' }), { once: true });
+  }));
+  fake.ask(AGENT, [{ index: 1, topic: 'T', question: 'Which?', options: ['a', 'b'] }]);
+  const approval = fake.handlers.get(AGENT).permissionHandler({
+    toolUses: [{ toolUse: { type: 'tool_use', id: 't1', name: 'Execute', input: { command: 'rm -rf build' } }, confirmationType: 'exec', details: { type: 'exec' } }],
+    options: ['proceed_once', 'proceed_always', 'cancel'].map((value) => ({ value, label: value })),
+  });
+  await until(() => closed.length === 2, 'the question and approval cards');
+
+  fake.on('interrupt', () => {
+    throw new Error('daemon is busy');
+  });
+  assert.match(await say('/stop 1'), /Could not reach Writer/);
+  assert.deepEqual([card(AGENT)?.state.state, closed.some((signal) => signal.aborted)], ['running', false], 'an agent that may still run stays as it is');
+
+  fake.on('interrupt', () => {
+    throw notRunning();
+  });
+  assert.equal(await say('/stop 1'), 'Stopped Writer.');
+  await until(() => closed.every((signal) => signal.aborted) && card(AGENT)?.state.state === 'idle' && card(AGENT)?.state.stopReason === 'cancelled', 'Writer to stop and its cards to close');
+  assert.equal(await approval, 'cancel');
+
+  fake.on(`resume ${UNFOLLOWED}`, () => {
+    throw gone();
+  });
+  fake.on('sessions.interrupt', () => {
+    throw notRunning();
+  });
+  fake.spawn(UNFOLLOWED, 'Unfollowed');
+  await until(() => card(UNFOLLOWED)?.state.state === 'idle', 'the agent the bridge could not follow');
+  assert.equal(card(UNFOLLOWED)?.state.stopReason, 'error');
+  assert.equal(fake.listeners.has(UNFOLLOWED), false);
+  assert.equal(await say('/stop "Unfollowed"'), 'Stopped Unfollowed.');
+  await until(() => card(UNFOLLOWED)?.state.state === 'idle' && card(UNFOLLOWED)?.state.stopReason === 'cancelled', 'the unfollowed agent to stop');
+
+  fake.on(`interrupt ${SECOND}`, () => {
+    throw gone();
+  });
+  assert.equal(await say('/stop all'), 'Stopped Tester.');
+  await until(() => card(SECOND)?.state.state === 'idle' && card(SECOND)?.state.stopReason === 'cancelled', 'Tester to stop');
 });
 
 test('/tell passes on what is attached', async () => {
