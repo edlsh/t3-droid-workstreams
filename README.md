@@ -127,14 +127,14 @@ ok      Factory accepts the key
 ok      42 models
 ```
 
-When `--doctor` has to start the daemon, that `starting droid daemon on port 37643` line appears on stderr. On later runs, `ok      agents can run droid` becomes a `skipped whether agents can run droid…` line instead; that is normal.
+When `--doctor` has to start the daemon, the `starting droid daemon on port 37643` line appears. On later runs, `ok      agents can run droid` becomes a `skipped whether agents can run droid…` line instead; that is normal.
 
 ### 5. Run your first workstream
 
 In T3 Code, click **Add project** (or open a folder), choose **New thread**, pick this provider and an orchestrator model in the composer's model menu, and send a message. The workstream starts with that first message and uses Factory credits from then on; opening an empty thread uses no credits. Every agent the orchestrator spawns appears as a subagent with its own live timeline, for example after:
 
 ```text
-Use a subagent to list this project's files and summarize what the repository does.
+Start an agent that reads this project and summarizes what it does, then tell me what it found.
 ```
 
 > **Commands run without asking by default.** T3 Code's default permission mode is **Full access**, and this bridge's Autonomy defaults to `high` unless your Droid setting says otherwise, so agents edit files and run commands without approval. Choosing **Supervised** in T3 Code alone does not change that: also choose an **Autonomy** level below **High** in the picker (see [Autonomy and Plan](#autonomy-and-plan)).
@@ -374,7 +374,7 @@ Export any custom `DROID_WS_*` or `XDG_*` variables in the same terminal so `--d
 
 ### "The provider needs you to sign in" or "Droid refused FACTORY_API_KEY"
 
-- If `--doctor` prints `Droid refused FACTORY_API_KEY`, the key belongs to a different Factory account or organization than the one `droid` is signed in to.
+- If `--doctor` prints `Droid refused FACTORY_API_KEY`, the reason shows what to fix: "Check that the key and droid use the same account and organization" means they differ, so sign `droid` in to the account that issued the key (or use a key from the signed-in account); "(Authentication failed)" means the key itself was rejected, for example because it is wrong or was revoked, so create a new key at [Factory API Keys](https://app.factory.ai/settings/api-keys).
 - Verify `FACTORY_API_KEY` is set in the provider's **Environment variables** in T3 Code.
 - Verify `droid` is signed in locally (`droid`, then `/login`) to the **exact same Factory account and organization** that issued `FACTORY_API_KEY`.
 - Open the provider's settings in T3 Code and click **Sign in** (or run `--doctor`) to see the exact reason.
