@@ -83,6 +83,7 @@ export class McpServers {
   readonly #all: McpServerConfig[];
   readonly #agentsToo: boolean;
   #checked = false;
+  #checking = false;
 
   /** `agentsToo` is whether agents get the user's servers as well. */
   constructor(servers: readonly McpServer[] = [], agentsToo = true) {
@@ -138,8 +139,8 @@ export class McpServers {
    * idle, until it has seen them.
    */
   async check(n: DroidSessionNotification, orchestrator: DroidSession): Promise<void> {
-    if (this.#checked || !this.#hasT3 || n.type !== 'droid_working_state_changed' || n.newState !== 'idle') return;
-    this.#checked = true;
+    if (this.#checked || this.#checking || !this.#hasT3 || n.type !== 'droid_working_state_changed' || n.newState !== 'idle') return;
+    this.#checking = true;
     try {
       const tools = (await orchestrator.listTools()).map((tool) => tool.id).filter((id) => id.startsWith(`${T3}__`));
       this.#checked = tools.length > 0;
@@ -149,6 +150,8 @@ export class McpServers {
       }
     } catch (error) {
       console.error("could not check T3's tools:", error);
+    } finally {
+      this.#checking = false;
     }
   }
 

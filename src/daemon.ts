@@ -152,11 +152,23 @@ async function launch(droidPath: string, port: number, log: string): Promise<num
   return Number(await Promise.race([text(shell.stdout), failed]));
 }
 
+const UNWRITABLE = new Set(['EACCES', 'EPERM', 'EROFS', 'ENOTDIR']);
+
+/** A state folder that cannot be written needs to say how to move it, without changing other start errors. */
+function stateStep<T>(logDir: string, work: () => T): T {
+  try {
+    return work();
+  } catch (error) {
+    if (error instanceof DaemonError || !UNWRITABLE.has((error as NodeJS.ErrnoException).code ?? '')) throw error;
+    throw new DaemonError('unavailable', `Cannot write to ${logDir}. Check its permissions, or set XDG_STATE_HOME to a folder you can write to.`, error);
+  }
+}
+
 /** Starts the daemon and waits until it listens, unless another bridge is already doing that. */
 async function startDaemon({ apiKey, port, droidPath, logDir }: DaemonOptions, deadline: number): Promise<void> {
-  mkdirSync(logDir, { recursive: true, mode: 0o700 });
+  stateStep(logDir, () => mkdirSync(logDir, { recursive: true, mode: 0o700 }));
   const lock = join(logDir, `daemon-${port}.lock`);
-  if (!claim(lock)) return;
+  if (!stateStep(logDir, () => claim(lock))) return;
   let owner = process.pid;
   try {
     // Another bridge may have finished starting it just before the claim.
@@ -167,9 +179,11 @@ async function startDaemon({ apiKey, port, droidPath, logDir }: DaemonOptions, d
     if (!isExecutable(droidPath)) throw new DaemonError('unavailable', `${droidPath} is not a program that can be run. Set DROID_WS_DROID to the full path of droid.`);
 
     const log = join(logDir, 'daemon.log');
-    if ((statSync(log, { throwIfNoEntry: false })?.size ?? 0) > MAX_LOG_BYTES) renameSync(log, `${log}.1`);
-    closeSync(openSync(log, 'a', 0o600));
-    const before = statSync(log).size;
+    const before = stateStep(logDir, () => {
+      if ((statSync(log, { throwIfNoEntry: false })?.size ?? 0) > MAX_LOG_BYTES) renameSync(log, `${log}.1`);
+      closeSync(openSync(log, 'a', 0o600));
+      return statSync(log).size;
+    });
 
     console.error(`starting droid daemon on port ${port}`);
     const pid = await launch(droidPath, port, log);
