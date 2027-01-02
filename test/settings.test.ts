@@ -261,7 +261,7 @@ test('a Droid refusal of an explicit start effort blocks the first prompt until 
 test('Droid refusing a supported max on update blocks the next prompt until it is changed', async () => {
   const fake = effortFake();
   fake.on('unstable.workstreams.updateSettings', (_orchestrator: unknown, settings: any) => {
-    if (settings.agentReasoningEffort === 'max') fake.configure(ORCHESTRATOR, { tags: agentTags('high') });
+    fake.configure(ORCHESTRATOR, { tags: agentTags(settings.agentReasoningEffort === 'max' ? 'high' : settings.agentReasoningEffort) });
   });
   const { h, sessionId } = await openThread(fake);
   const set = (configId: string, value: string) => h.agent.request('session/set_config_option', { sessionId, configId, type: 'id', value }) as Promise<any>;
@@ -278,6 +278,20 @@ test('Droid refusing a supported max on update blocks the next prompt until it i
     (error: any) => error.code === -32603 && /Agent effort Max was not accepted by Flash \(the effective level is High\), so your message was not sent/.test(error.message),
   );
   assert.equal(sent(), before, 'the refused request blocks the prompt');
+
+  fake.configure(ORCHESTRATOR, { tags: agentTags('low') });
+  fake.send(ORCHESTRATOR, { type: 'settings_updated', settings: { tags: agentTags('low') } });
+  const latest = () => {
+    const update = h.of(sessionId, 'config_option_update').at(-1);
+    return update === undefined ? undefined : effortOption(update.configOptions as any[]);
+  };
+  await until(() => latest()?.currentValue === 'low', 'the later report');
+  assert.match(latest()!.description ?? '', /Requested Max was not accepted by Flash \(the effective level is Low\)/);
+  await assert.rejects(
+    h.prompt(sessionId, 'Still blocked'),
+    (error: any) => error.code === -32603 && /Agent effort Max was not accepted by Flash \(the effective level is Low\), so your message was not sent/.test(error.message),
+  );
+  assert.equal(sent(), before, 'a later Droid report does not clear the refused request');
 
   const fixed = await set('agent_effort', 'high');
   assert.equal(effortOption(fixed.configOptions as any[])!.description, undefined);

@@ -479,6 +479,7 @@ export class Settings implements Listener {
         agentModel: next.agentModel ?? null,
         agentReasoningEffort: (next.agentEffort ?? null) as never,
       });
+      // SDK 0.12 replaces orchestrator.settings on success, from the notification or its optimistic tag patch.
       if (asked !== undefined) {
         const reported = reportedAgentEffort(orchestrator.settings);
         if (reported !== undefined && reported !== asked) refusal = { requested: asked, reported };

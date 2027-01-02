@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import type { ModelInfo } from '@factory/droid-sdk';
 import { inspectModelMenu, readModelMenu } from '../src/model-menu.ts';
-import { agentEffortMismatch, agentEffortProblem, agentEffortRefused, configOptions, modelSettings, NO_CATALOG, PLAN_TOOLS, reportedAgentEffort, startingConfig, usableModels, withOption, withSettings, type Catalog, type Config } from '../src/options.ts';
+import { configOptions, modelSettings, NO_CATALOG, PLAN_TOOLS, startingConfig, usableModels, withOption, withSettings, type Catalog, type Config } from '../src/options.ts';
 
 /** What T3 shows of an option's choices; it drops the rest without a word. */
 const SHOWN_BY_T3 = 64;
@@ -302,34 +302,6 @@ test('unknown and empty agent routes do not invent effort levels', () => {
   const staleOff = withOption(offStart, from, 'agent_effort', 'high')!;
   assert.deepEqual([staleOff.agentEffort, staleOff.agentEffortPending], [undefined, 'high']);
   assert.equal(withOption(staleOff, from, 'agent_effort', 'default')!.agentEffortPending, undefined);
-});
-
-test('a level Droid refuses right after an explicit request stays requested until changed', () => {
-  const requested: Config = { model: 'Opus', agentModel: 'Flash', agentEffort: 'max', autonomy: 'high' };
-  const refused = agentEffortRefused(requested, MODELS, 'max', 'high');
-  assert.deepEqual([refused.agentEffort, refused.agentEffortPending, refused.agentEffortRejectedOn], ['high', 'max', 'Flash']);
-  const mismatch = agentEffortMismatch(refused, MODELS)!;
-  assert.deepEqual([mismatch.requested, mismatch.effective, mismatch.rejected], ['max', 'high', true]);
-  assert.match(agentEffortProblem(mismatch), /Agent effort Max was not accepted by Flash \(the effective level is High\), so your message was not sent/);
-  const shown = option(refused, MODELS, 'agent_effort')!;
-  assert.equal(shown.currentValue, 'high');
-  assert.match(shown.description ?? '', /Requested Max was not accepted by Flash \(the effective level is High\)/);
-
-  const reported = (effort: string) => ({ tags: [{ name: 'mission-v2', metadata: { kind: 'orchestrator', agentModel: 'Flash', agentReasoningEffort: effort } }] });
-  assert.equal(reportedAgentEffort(reported('high')), 'high');
-  assert.equal(reportedAgentEffort({}), undefined);
-  const same = withSettings(refused, MODELS, reported('high'));
-  assert.deepEqual([same.agentEffort, same.agentEffortPending, same.agentEffortRejectedOn], ['high', 'max', 'Flash']);
-  const later = withSettings(refused, MODELS, reported('low'));
-  assert.deepEqual([later.agentEffort, later.agentEffortPending, later.agentEffortRejectedOn], ['low', 'max', 'Flash'], 'a later report keeps the refused request surfaced');
-  const accepted = withSettings(refused, MODELS, reported('max'));
-  assert.deepEqual([accepted.agentEffort, accepted.agentEffortPending, accepted.agentEffortRejectedOn], ['max', undefined, undefined]);
-  const fixed = withOption(refused, MODELS, 'agent_effort', 'high')!;
-  assert.deepEqual([fixed.agentEffort, fixed.agentEffortPending, fixed.agentEffortRejectedOn], ['high', undefined, undefined]);
-  const switched = withOption(refused, MODELS, 'agent_model', 'Opus')!;
-  assert.deepEqual([switched.agentEffort, switched.agentEffortPending, switched.agentEffortRejectedOn], ['max', undefined, undefined], 'another route that supports it accepts the request');
-  const cleared = withOption(refused, MODELS, 'agent_effort', 'default')!;
-  assert.deepEqual([cleared.agentEffort, cleared.agentEffortPending, cleared.agentEffortRejectedOn], [undefined, undefined, undefined]);
 });
 
 test('autonomy offers what the organization allows', () => {
